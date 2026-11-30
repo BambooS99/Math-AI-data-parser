@@ -1,7 +1,7 @@
 import re
 
 from api import schemas
-from api.solvers import algebra, arithmetic, calculus, discrete
+from api.solvers import algebra, arithmetic, calculus, discrete, multi_integral
 
 def _extract_expression(classification: schemas.ClassificationResult) -> str | None:
     if classification.expression and classification.expression.strip():
@@ -34,6 +34,12 @@ def _derivative(c):
     return calculus.solve_derivative(_require_expression(c), c.variable or "x", c.order, c.point)
 
 def _integral(c):
+    if len(c.integrals) > 1:
+        levels = [(i.variable, i.lower_bound, i.upper_bound) for i in c.integrals]
+        return multi_integral.solve_multiple_integral(_require_expression(c), levels)
+    if c.integrals:
+        only = c.integrals[0]
+        return calculus.solve_integral(_require_expression(c), only.variable, only.lower_bound, only.upper_bound)
     return calculus.solve_integral(_require_expression(c), c.variable or "x", c.lower_bound, c.upper_bound)
 
 def _limit(c):

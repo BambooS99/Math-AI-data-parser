@@ -41,18 +41,36 @@ LEADS = re.compile(
 )
 
 
+SUPERSCRIPTS = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹", "0123456789")
+SUBSCRIPTS = str.maketrans("₀₁₂₃₄₅₆₇₈₉", "0123456789")
+
+
+def _integral_signs(text: str) -> str:
+    for sign, count in (("∬", 2), ("∭", 3), (r"\\iiint", 3), (r"\\iint", 2)):
+        text = re.sub(sign + r"(?![a-zA-Z])", r" \\int " * count, text)
+    return re.sub(
+        r"∫\s*([₀-₉]+)([⁰¹²³⁴-⁹]+)",
+        lambda m: f"∫_({m[1].translate(SUBSCRIPTS)})^({m[2].translate(SUPERSCRIPTS)}) ", text,
+    )
+
+
 def _clean(message: str) -> str:
-    text = strip_thousands(normalize_unicode(message)).strip()
-    text = re.sub(r"\\left|\\right|\$", "", text)
+    text = _integral_signs(message)
+    text = strip_thousands(normalize_unicode(text)).strip()
+    text = re.sub(r"\\left|\\right|\\displaystyle|\\limits|\$", "", text)
     text = re.sub(r"\\d?frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}", r"((\1)/(\2))", text)
     text = re.sub(r"\\sqrt\s*\{([^{}]*)\}", r"sqrt(\1)", text)
     text = re.sub(r"\\to\b|\\rightarrow\b", "->", text)
     text = re.sub(r"\\(?:cdot|times)", "*", text)
-    text = re.sub(r"\\(sin|cos|tan|ln|log|pi|int|lim|infty)(?![a-zA-Z])", r" \1 ", text)
+    text = re.sub(r"\\leq?(?![a-zA-Z])", "<=", text)
+    text = re.sub(r"\\[,;:! ]|\\q?quad(?![a-zA-Z])", " ", text)
+    text = re.sub(r"\\(sin|cos|tan|ln|log|pi|int|lim|infty|theta|phi)(?![a-zA-Z])", r" \1 ", text)
     text = re.sub(r"[ \t]+", " ", text.replace("{", "(").replace("}", ")"))
     text = text.lower().strip()
     text = re.sub(r"(?:[\s?.,;:]|\bplease|\bthanks|\bthank you)+$", "", text)
     text = LEADS.sub("", text)
+    text = re.sub(rf"^volume (?:under|below) (?:the )?(?:surface |graph of )?(?:z\s*=\s*|f\({VAR}\s*,\s*{VAR}\)\s*=\s*)?",
+                  "double integral of ", text)
     return text.strip()
 
 
@@ -147,6 +165,220 @@ def _integral(text: str):
     return _result(
         "integral", expression=body, variable=variable or _variable(expr), lower_bound=low, upper_bound=high
     )
+
+
+MULTI_HELP = (
+    "I need the variables and bounds for that multiple integral. Try something like "
+    "'double integral of x*y from x=0 to 1 and y=0 to 2'."
+)
+IVAR = r"(?:theta|phi|[a-z])"
+SIGN = r"(?:∫|\bint\b|\bint(?=_)|\bintegral(?: of)?\b|\bintegrate\b)"
+DIFFERENTIAL = rf"d ?({IVAR})(?![a-z])"
+RANGE_WORDS = r"(?:goes|going|ranges|ranging|varies|varying|runs|running|is|lies)"
+
+
+def integral_degree(message: str) -> int:
+    """How many integrals a message asks for if more than one, else 0."""
+    text = _clean(message)
+    if not re.search(rf"{SIGN}|\bintegra", text):
+        return 0
+    stated = re.search(r"\b(double|triple)(?:[ -]+(?:definite|indefinite))? integra|\b(doubly|triply)\b", text)
+    if stated:
+        return 3 if (stated[1] or stated[2]).startswith("tri") else 2
+    # "integral of" counts once, so 'integral of integral of' is two
+    signs = len(re.findall(SIGN, text))
+    spaced = re.sub(rf"(?<=[a-z0-9])(?=d{IVAR}\b)", " ", re.sub(r"(d[a-z])(?=d[a-z]\b)", r"\1 ", text))
+    differentials = len(re.findall(rf"(?<![a-z/])d ?{IVAR}\b(?!\s*/)", spaced))
+    ranges = set(re.findall(rf"\b({IVAR})\s*(?:=|{RANGE_WORDS}|from|between|in\b)[^=]*?\b(?:to|and)\b", text))
+    ranges |= set(re.findall(rf"<=?\s*({IVAR})\s*<", text))
+    degree = max(signs, differentials, len(ranges))
+    if degree < 2 and re.search(r"\b(?:iterated|multiple) integra", text):
+        degree = 2
+    return degree if degree > 1 else 0
+
+
+def _balanced(text: str) -> int:
+    """Index just past the bracket that closes text[0]."""
+    depth = 0
+    for i, ch in enumerate(text):
+        depth += (ch in "([") - (ch in ")]")
+        if depth == 0:
+            return i + 1
+    return -1
+
+
+def _split_differentials(text: str) -> tuple[str, list[str]]:
+    """'x*y dx dy' -> ('x*y', ['x', 'y'])"""
+    found: list[str] = []
+    while m := re.search(rf"(?:^|(?<=[^a-z])|(?<=d[a-z])|(?<=dtheta)){DIFFERENTIAL}[\s*]*$", text):
+        found.insert(0, m[1])
+        text = text[: m.start()].rstrip(" *")
+    return text, found
+
+
+def _take_bound(text: str) -> tuple[str | None, str]:
+    text = text.lstrip()
+    if text.startswith("("):
+        end = _balanced(text)
+        return (text[1 : end - 1], text[end:]) if end > 0 else (None, text)
+    m = re.match(r"-?[a-z0-9.]+", text)
+    return (m[0], text[m.end():]) if m else (None, text)
+
+
+def _nested(text: str):
+    """'int_0^1 int_0^x f dy dx' -> (f, [bounds outermost first], [differentials innermost first])"""
+    text = text.strip()
+    if text[:1] in ("(", "[") and re.match(SIGN, text[1:].lstrip()):
+        end = _balanced(text)
+        tail, outer = _split_differentials(text[end:].strip()) if end > 0 else ("?", [])
+        inner = _nested(text[1 : end - 1]) if not tail else None
+        return inner and (inner[0], inner[1], inner[2] + outer)
+    m = re.match(SIGN, text)
+    if not m:
+        body, differentials = _split_differentials(text)
+        return body, [], differentials
+    rest, low, high = text[m.end():].lstrip(), None, None
+    if rest.startswith("_"):
+        low, rest = _take_bound(rest[1:])
+        rest = rest.lstrip()
+        if low is None or not rest.startswith("^"):
+            return None
+        high, rest = _take_bound(rest[1:])
+        if high is None:
+            return None
+    elif b := re.match(r"from (\S+) to (\S+) (?:of )?", rest):
+        low, high, rest = b[1], b[2], rest[b.end():]
+    inner = _nested(rest)
+    return inner and (inner[0], [(low, high), *inner[1]], inner[2])
+
+
+def _region(text: str):
+    """'x=0 to 1 and 0<=y<=x' -> [(variable or None, low, high), ...] or None."""
+    text = re.sub(r"^(?:the )?(?:region|rectangle|square|box|domain|area)?\s*(?:r|d)?\s*"
+                  r"(?:(?:=|:|where|given by|defined by|bounded by|with)\s*)?(?=\S)", "", text.strip()) \
+        if re.match(r"(?:the )?(?:region|rectangle|square|box|domain|area)\b", text.strip()) else text.strip()
+    text = re.sub(r"\s*\]\s*(?:x|\*|×|by)\s*\[", "], [", text)
+    text = re.sub(r"\bbetween (\S+) and (\S+)", r"from \1 to \2", text)
+    text = re.sub(rf"\bto ({IVAR})\s*=(?!=)", "to ", text)
+    text = re.sub(rf"\bfrom ({IVAR})\s*=(?!=)", r"\1 =", text)
+    text = re.sub(rf"\s+(?=d?{IVAR}\s*(?:=|{RANGE_WORDS}\b|from\b|in\b))", ", ", text)
+    text = re.sub(r"\b(?:and|then|where|with|for|while)\b", ",", text.replace(";", ","))
+    specs = []
+    for part in split_top_level(text):
+        part = part.strip()
+        if m := re.match(rf"d?({IVAR})\s*(?:=|{RANGE_WORDS})?\s*(?:from )?(.+?)\s*(?:\bto\b|\.\.+)\s*(.+)$", part):
+            specs.append((m[1], m[2], m[3]))
+        elif m := re.match(rf"([^<]+?)\s*<=?\s*({IVAR})\s*<=?\s*([^<]+)$", part):
+            specs.append((m[2], m[1], m[3]))
+        elif m := re.match(rf"(?:({IVAR}) (?:is )?(?:in|on) )?\[([^,\[\]]+),([^,\[\]]+)\]$", part):
+            specs.append((m[1], m[2], m[3]))
+        elif m := re.match(r"(?:from )?(\S+) to (\S+)$", part):
+            specs.append((None, m[1], m[2]))
+        else:
+            return None
+    return specs
+
+
+def _order_levels(levels: list[tuple]) -> list[tuple]:
+    """Innermost first: a variable goes before every variable its bounds mention."""
+    ordered, remaining = [], list(levels)
+    while remaining:
+        for level in remaining:
+            used = {s.name for other in remaining if other is not level for b in other[1:]
+                    for s in parse_expression(b).free_symbols}
+            if level[0] not in used:
+                break
+        else:
+            raise LimitError("Those bounds depend on each other, so there is no order to integrate in.")
+        ordered.append(level)
+        remaining.remove(level)
+    return ordered
+
+
+def _multiple_result(body: str, levels: list[tuple]):
+    return _result("integral", expression=body, variable=levels[0][0], integrals=[
+        schemas.IntegralLevel(variable=v, lower_bound=low, upper_bound=high) for v, low, high in levels
+    ])
+
+
+def _multiple_integral(text: str):
+    degree = integral_degree(text)
+    if re.search(r"\bsurface\b|\bline integral|\bpolar\b|\bcylindrical\b|\bspherical\b", text):
+        return None
+    text = re.sub(r"^(?:solve|do) (?:the |this )?", "", text)
+    text = re.sub(r"^(?:definite |indefinite )?(?:double|triple|iterated|multiple)[ -]+(?:definite |indefinite )?"
+                  r"integral(?: of)?:?\s*", "", text)
+    text = re.sub(r"^(?:doubly|triply) integrate ", "", text)
+    region, differentials, bounds = None, [], []
+    # 'x*y dx from 0 to 1 dy from 0 to 2'
+    if m := re.match(rf"(.*?)\s*\b(d{IVAR} (?:from|=) (?!{IVAR}\s*=).+)$", text):
+        text, region = m[1], m[2]
+    elif m := re.match(rf"([^,]+),\s*({IVAR} (?:from|between|{RANGE_WORDS}|in) .+)$", text):
+        text, region = m[1], m[2]
+    elif (m := re.match(r"(.+?)(?:,|\s)+(?:over|where|for|with|from|on|when|as|between|bounded by)\s+(.+)$", text)) \
+            and not re.match(rf"{SIGN}$", m[1]):
+        text, region = m[1], m[2]
+        # 'from' belongs to the first range
+        if text and re.search(r"\sbetween\s+$", " " + m[0][len(m[1]) : m.start(2)]):
+            region = "between " + region
+    elif (m := re.match(r"([^,]+),\s*(.*(?:<|=| in | to ).*)$", text)):
+        text, region = m[1], m[2]
+    region = re.sub(r"^(?:where|for|with|from|over)\s+", "", region.strip()) if region else None
+
+    nested = _nested(text)
+    if nested is None:
+        return None
+    body, bounds, differentials = nested
+    body = _strip_function_name(_words(body)) or "1"
+    expr = _parses(body)
+    if expr is None:
+        return None
+    # dA and dV name a region, not a variable
+    area = len(differentials) == 1 and differentials[0] in ("a", "v")
+    if area:
+        differentials = []
+    names = sorted(s.name for s in expr.free_symbols)
+
+    if any(low is not None for low, _ in bounds):
+        if region or len(bounds) != degree:
+            return None
+        if len(differentials) != len(bounds):
+            raise LimitError(MULTI_HELP)
+        levels = [(v, *pair) for v, pair in zip(differentials, reversed(bounds))]
+        if any(low is None for _, low, _ in levels):
+            return None
+    elif region:
+        specs = _region(region)
+        if not specs:
+            return None
+        if len(specs) != degree:
+            raise LimitError(MULTI_HELP)
+        if all(v is None for v, _, _ in specs):
+            # Only safe when swapping the variables can't change the answer, or [a,b] x [c,d] says which is which
+            wanted = sorted(differentials) if differentials else names
+            same = len({(low, high) for _, low, high in specs}) == 1
+            if len(wanted) != degree or not (same or "[" in region):
+                raise LimitError(MULTI_HELP)
+            specs = [(v, low, high) for v, (_, low, high) in zip(wanted, specs)]
+        elif any(v is None for v, _, _ in specs):
+            raise LimitError(MULTI_HELP)
+        if len({v for v, _, _ in specs}) != degree or differentials and set(differentials) != {v for v, _, _ in specs}:
+            raise LimitError(MULTI_HELP)
+        levels = specs
+    else:
+        variables = differentials or names
+        if area or len(variables) != degree:
+            raise LimitError(MULTI_HELP)
+        return _multiple_result(body, [(v, None, None) for v in variables])
+
+    levels = [(v, _words(low), _words(high)) for v, low, high in levels]
+    if any(_parses(b) is None for level in levels for b in level[1:]):
+        return None
+    if region:
+        if differentials:
+            levels.sort(key=lambda level: differentials.index(level[0]))
+        levels = _order_levels(levels)
+    return _multiple_result(body, levels)
 
 
 def _limit(text: str):
@@ -386,6 +618,8 @@ def classify(message: str) -> schemas.ClassificationResult | None:
     text = _clean(message)
     if not text or len(text) > 500:
         return None
+    if integral_degree(message):
+        return _multiple_integral(text)
     for rule in RULES:
         if result := rule(text):
             return result

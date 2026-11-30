@@ -60,6 +60,20 @@ EXACT = {
     "maclaurin series of sin(x)": "x^9/362880 - x^7/5040 + x^5/120 - x^3/6 + x",
     "sum of i from i=1 to 100": "5050", "sum of k from n=1 to 3": "3*k",
     "sum of 1/n from n=1 to infinity": "The series diverges",
+    # double and triple integrals
+    "double integral of x*y from x=0 to 1 and y=0 to 2": "1", "∫_0^1 ∫_0^2 x*y dx dy": "1",
+    "\\int_0^1 \\int_0^2 x y \\,dx\\,dy": "1", "∫₀¹∫₀² xy dxdy": "1", "∫_0^1 (∫_0^2 x*y dx) dy": "1",
+    "integrate x*y dx from 0 to 1 dy from 0 to 2": "1", "double integral of x*y over [0,1] x [0,2]": "1",
+    "\\int_{0}^{1}\\int_{0}^{x} x y \\, dy \\, dx": "1/8 = 0.125", "integrate x*y from x=0 to 1 and y=0 to x": "1/8 = 0.125",
+    "∫∫ (x + y) dA, 0 ≤ x ≤ 1, 0 ≤ y ≤ 2": "3", "volume under z = x*y over [0,1] x [0,2]": "1",
+    "∫∫ x*y dx dy": "x^2*y^2/4 + F(x) + G(y)", "\\int_0^{2\\pi} \\int_0^1 r \\, dr \\, d\\theta": "π ≈ 3.14159265359",
+    "\\int_{-1}^{1} \\int_{-\\sqrt{1-x^2}}^{\\sqrt{1-x^2}} (x^2+y^2) dy dx": "π/2 ≈ 1.57079632679",
+    "\\int_0^1 \\int_y^1 e^{x^2} dx dy": "-1/2 + e/2 ≈ 0.85914091423",
+    "double integral of e^(-x^2-y^2) from x=-infinity to infinity and y=-infinity to infinity": "π ≈ 3.14159265359",
+    "double integral of 1/sqrt(x*y) from x=0 to 1 and y=0 to 1": "4",
+    "double integral of 1/(1-x*y) from x=0 to 1 and y=0 to 1": "approximately 1.644934",
+    "triple integral of x*y*z from 0 to 1, 0 to 1, 0 to 1": "1/8 = 0.125",
+    "triple integral of 1 from x=0 to 1, y=0 to 1-x, z=0 to 1-x-y": "1/6 ≈ 0.166666666667",
     # matrices, statistics, number theory
     "determinant of [[1,2],[3,4]]": "-2", "inverse of [[1,2],[3,4]]": "[[-2, 1], [3/2, -1/2]]",
     "[[1,2],[3,4]] - [[5,6],[7,8]]": "[[-4, -4], [-4, -4]]", "[1,2,3] cross [4,5,6]": "[-3, 6, -3]",
@@ -74,6 +88,12 @@ REFUSED = {
     "derivative of |x| at x = 0": "not differentiable", "derivative of 1/x at x=0": "undefined",
     "inverse of [[1,2],[2,4]]": "no inverse", "floor(x) = 3": "No real solution could be found",
     "derivative of floor(x)": "can't be differentiated",
+    "∫_0^1 ∫_0^x x*y dx dy": "can only use numbers",
+    "double integral of 1/x from x=0 to 1 and y=0 to 1": "diverges",
+    # Each of these once came back as a believable 0
+    "double integral of 1/(x-y) from x=0 to 1 and y=0 to 1": "diverges",
+    "double integral of 1/(x+y-1) from x=0 to 1 and y=0 to 1": "diverges",
+    "double integral of (x^2-y^2)/(x^2+y^2)^2 from x=0 to 1 and y=0 to 1": "diverges",
 }
 
 
@@ -96,6 +116,12 @@ class TestProblems(unittest.TestCase):
 
     def test_oversized_problems_are_refused_quickly(self):
         for message in ("9^9^9", "9999999!", "10^10^10^10", "e^(10^9)", "10000 choose 5000"):
+            with self.subTest(message), self.assertRaises(LimitError):
+                classify(message)
+
+    def test_multiple_integrals_without_enough_information_ask_for_it(self):
+        for message in ("∬ x*y dA", "double integral of x", "double integral of x^2*y over 0 to 1 and 0 to 2",
+                        "double integral of x*y from x=0 to y and y=0 to x", "∫_0^1∫_0^1 x*y"):
             with self.subTest(message), self.assertRaises(LimitError):
                 classify(message)
 
@@ -196,6 +222,23 @@ class TestChat(unittest.TestCase):
         )
         with patch.object(main, "classify_problem", return_value=c):
             self.assertEqual(self.ask("twice a number is eight").result, "x = 4")
+
+    def test_model_cannot_squeeze_a_double_integral_into_a_single_one(self):
+        squeezed = schemas.ClassificationResult(
+            problem_type="integral", expression="x*y", confidence=1, needs_clarification=False
+        )
+        with patch.object(main, "classify_problem", return_value=squeezed):
+            self.assertEqual(self.ask("double integral of x*y over the unit disk").error_message, main.MULTI_HELP)
+
+    def test_model_can_supply_a_curved_region(self):
+        disk = schemas.ClassificationResult(
+            problem_type="integral", expression="x^2 + y^2", confidence=1, needs_clarification=False, integrals=[
+                schemas.IntegralLevel(variable="y", lower_bound="-sqrt(1-x^2)", upper_bound="sqrt(1-x^2)"),
+                schemas.IntegralLevel(variable="x", lower_bound="-1", upper_bound="1"),
+            ],
+        )
+        with patch.object(main, "classify_problem", return_value=disk):
+            self.assertIn("1.570796", self.ask("double integral of x^2+y^2 over the unit disk").result)
 
     def test_model_failures_are_friendly(self):
         request = httpx.Request("POST", "http://test")

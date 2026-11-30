@@ -8,6 +8,12 @@ from pydantic import BaseModel
 class ChatRequest(BaseModel):
     message: str
 
+"""one level of a double or triple integral"""
+class IntegralLevel(BaseModel):
+    variable: str
+    lower_bound: str | None = None
+    upper_bound: str | None = None
+
 """this creates the shape of the classifier function's return"""
 class ClassificationResult(BaseModel):
     problem_type: str
@@ -17,6 +23,7 @@ class ClassificationResult(BaseModel):
     lower_bound: str | float | int | None = None
     upper_bound: str | float | int | None = None
     expressions: list[str] = []
+    integrals: list[IntegralLevel] = []
     operation: str | None = None
     order: int = 1
     point: str | None = None

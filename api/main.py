@@ -10,6 +10,7 @@ from dotenv import load_dotenv
 from anthropic import Anthropic
 from api import schemas
 from api.services import problem_router
+from api.services.rule_classifier import MULTI_HELP, integral_degree
 from api.services.worker import SolverWorker
 from api.solvers.formatting import pretty
 
@@ -31,6 +32,9 @@ problem_type is one of:
   trig and combinations ncr(n,k) / npr(n,k). Put the complete formula in 'expression', e.g. '1/3 + 1/4', '15/100*80'.
 - derivative: 'expression', 'variable', 'order' (2 for second derivative), and 'point' if evaluated at a value.
 - integral: 'expression', 'variable', and 'lower_bound' / 'upper_bound' as strings (e.g. 'pi', '-infinity') if definite.
+  Double and triple integrals: 'expression' plus 'integrals', a list of {variable, lower_bound, upper_bound} with the
+  INNERMOST integral first, one entry per variable. Inner bounds may use outer variables. For dA or dV with no region
+  given, use "unknown": never invent bounds, and never drop a variable.
 - limit: 'expression', 'variable', 'point' (e.g. '0', 'infinity'), and 'direction' ('+' or '-') only if one-sided.
 - series: Taylor and Maclaurin series. 'expression', 'variable', 'point', 'order' (number of terms, default 5).
 - summation: 'expression', 'variable', 'lower_bound', 'upper_bound'.
@@ -109,6 +113,12 @@ def chat(req: schemas.ChatRequest) -> schemas.ChatResponse:
             print(f"classifier failed: {type(e).__name__}: {e}")
         if classification is None:
             return failure(message, MODEL_ERROR)
+        # The model must not squeeze a double integral into a single one: that gives a wrong answer
+        degree = integral_degree(message)
+        if degree and len(classification.integrals) != degree:
+            return failure(message, MULTI_HELP)
+        if len(classification.integrals) > 1 and classification.problem_type not in ("integral", "integration"):
+            return failure(message, MULTI_HELP)
 
     solver = worker.solve(classification)
     if isinstance(solver.result, str):

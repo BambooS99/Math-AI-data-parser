@@ -99,7 +99,7 @@ UNICODE = {
     "×": "*", "·": "*", "⋅": "*", "∗": "*", "÷": "/", "−": "-", "–": "-", "—": "-",
     "π": " pi ", "∞": " infinity ", "√": " sqrt ", "∛": " cbrt ", "°": " degrees ",
     "²": "^2", "³": "^3", "⁴": "^4", "⁵": "^5", "½": "(1/2)", "¼": "(1/4)", "¾": "(3/4)",
-    "≤": "<=", "≥": ">=", "≠": "!=", " ": " ", "’": "'", "θ": " theta ",
+    "≤": "<=", "≥": ">=", "≠": "!=", " ": " ", "’": "'", "θ": " theta ", "φ": " phi ", "ϕ": " phi ",
 }
 
 TOKEN = re.compile(
@@ -129,7 +129,7 @@ def _split_name(name: str) -> list[str]:
     """Split 'xy' or 'xsin' into parts. Words are rejected, never split into letters."""
     if len(name) == 1 or name.lower() in FUNCTIONS or name.lower() in CONSTANTS:
         return [name]
-    if name in ("theta", "degrees", "degree", "deg", "mod"):
+    if name in ("theta", "phi", "degrees", "degree", "deg", "mod"):
         return [name]
     for fn in sorted(FUNCTIONS, key=len, reverse=True):
         if name.endswith(fn) and len(name) - len(fn) <= 2 and set(name[: -len(fn)]) <= set("xyzt"):
