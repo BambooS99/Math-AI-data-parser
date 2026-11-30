@@ -14,8 +14,13 @@ class ClassificationResult(BaseModel):
     normalized_input: Union[list[int | float], str] = []
     expression: str | None = None
     variable: str = "x"
-    lower_bound: float | int | None = None
-    upper_bound: float | int | None = None
+    lower_bound: str | float | int | None = None
+    upper_bound: str | float | int | None = None
+    expressions: list[str] = []
+    operation: str | None = None
+    order: int = 1
+    point: str | None = None
+    direction: str | None = None
     confidence: float
     needs_clarification: bool
 

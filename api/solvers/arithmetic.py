@@ -28,4 +28,13 @@ def divide(numbers: list [int | float]) -> int | float:
         res /= numbers[i]
     return res
 
+def tidy(value: int | float) -> int | float | str:
+    """Hide binary rounding noise (0.1 + 0.2) and keep big ints exact in JavaScript."""
+    if isinstance(value, float):
+        if value != value or value in (float("inf"), float("-inf")):
+            raise ValueError("That number is too large.")
+        value = float(f"{value:.14g}")
+        return int(value) if value.is_integer() and abs(value) < 2**53 else value
+    return value if abs(value) < 2**53 else str(value)
+
 
