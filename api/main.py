@@ -15,7 +15,8 @@ from api.services.worker import SolverWorker
 from api.solvers.formatting import pretty
 
 load_dotenv()
-client = Anthropic(timeout=10, max_retries=1)
+# The first call after a schema change can be slow. 40s + two 8s solver limits stays under the browser's 60s.
+client = Anthropic(timeout=40, max_retries=0)
 
 MAX_MESSAGE_LENGTH = 1000
 MODEL_ERROR = (
